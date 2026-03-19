@@ -1,0 +1,20 @@
+.hypermd-note-dialog .CodeMirror {
+  height: 100%;
+}
+
+.hypermd-note-dialog .CodeMirror-scroll {
+  height: 100%;
+}
+
+.hypermd-note-dialog textarea {
+  resize: none;
+}
+
+.hypermd-note-dialog .CodeMirror img {
+  max-width: min(100%, 640px);
+  max-height: 480px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 0.5rem;
+}

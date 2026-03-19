@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+
+  color: #111; /* normal readable text for light mode */
+  background-color: #ffffff;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dark {
+  color: rgba(255, 255, 255, 0.87);
+  background-color: #242424;
+}
+
+/* Rounded dropdown options */
+select option {
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+  margin: 0.25rem 0;
+  background-color: #f5f5f5;
+  color: #1f2937;
+}
+
+select option:hover {
+  background-color: #e5e7eb;
+}
+
+.dark select option {
+  background-color: #1f2937;
+  color: #f3f4f6;
+}
+
+.dark select option:hover {
+  background-color: #374151;
+}
+
+body:has([data-modal="true"]) {
+  overflow: hidden;
+}
+
+/* App titlebar drag region */
+.app-titlebar {
+  -webkit-app-region: drag;
+}
+
+.app-titlebar button,
+.app-titlebar a,
+.app-titlebar input,
+.app-titlebar select,
+.app-titlebar textarea {
+  -webkit-app-region: no-drag;
+}
+
+/* Global scrollbar styling */
+:root {
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 #f5f5f5;
+}
+
+.dark {
+  scrollbar-color: #3f3f46 #0f0f11;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #f5f5f5;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #e5e7eb, #d4d4d8);
+  border-radius: 999px;
+  border: 2px solid #f5f5f5;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #d4d4d8, #a1a1aa);
+}
+
+.dark *::-webkit-scrollbar-track {
+  background: #0f0f11;
+}
+
+.dark *::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #3f3f46, #27272a);
+  border-color: #0f0f11;
+}
+
+.dark *::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #52525b, #3f3f46);
+}
+
+/* Text overflow utilities */
+.overflow-wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
