@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X, Trash, FileImage, FileText, File } from "lucide-react";
 import type { CreateDeviceDto } from "../../api/dtos/CreateDeviceDto";
 import { useAppDispatch } from "../../state/hooks";
@@ -36,6 +36,43 @@ type PopupState = {
   actions: PopupAction[];
 };
 
+type BrowserFileWithPath = File & {
+  webkitRelativePath?: string;
+};
+
+const normalizeFolderName = (value: string | null | undefined) => {
+  const trimmed = String(value ?? "").trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const dedupeFolderNames = (names: Array<string | null | undefined>) => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  names.forEach((name) => {
+    const normalized = normalizeFolderName(name);
+    if (!normalized) return;
+
+    const key = normalized.toLocaleLowerCase();
+    if (seen.has(key)) return;
+
+    seen.add(key);
+    ordered.push(normalized);
+  });
+
+  return ordered;
+};
+
+const getRelativeFolderPath = (webkitRelativePath?: string) => {
+  const segments = String(webkitRelativePath ?? "")
+    .split("/")
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+
+  if (segments.length <= 1) return null;
+  return segments.slice(0, -1).join("/");
+};
+
 const emptyFormData = {
   name: "",
   manufacturer: "",
@@ -52,6 +89,7 @@ const normalizeIncoming = (raw: any) => {
   const externalLinks = (raw?.externalLinks ??
     raw?.ExternalLinks ??
     []) as any[];
+  const folderNames = (raw?.folderNames ?? raw?.FolderNames ?? []) as any[];
 
   return {
     id: String(raw?.id ?? raw?.Id ?? "").trim(),
@@ -65,6 +103,7 @@ const normalizeIncoming = (raw: any) => {
     hasDatasheet: Boolean(raw?.hasDatasheet ?? raw?.HasDatasheet ?? false),
     description: String(raw?.description ?? raw?.Description ?? ""),
     files: Array.isArray(files) ? files : [],
+    folderNames: Array.isArray(folderNames) ? folderNames : [],
     externalLinks: Array.isArray(externalLinks) ? externalLinks : [],
   };
 };
@@ -94,9 +133,12 @@ export default function EditDevice({
     null,
   );
   const [showPreview, setShowPreview] = useState(false);
+  const [folderNames, setFolderNames] = useState<string[]>([]);
+  const [newFolderName, setNewFolderName] = useState("");
   const [newLinkLabel, setNewLinkLabel] = useState("");
   const [newLinkUrl, setNewLinkUrl] = useState("");
   const [links, setLinks] = useState<{ label: string; url: string }[]>([]);
+  const folderUploadRef = useRef<HTMLInputElement | null>(null);
 
   const tagColorsByTag = useMemo(
     () => getDistinctTagColors(formData.tags),
@@ -104,6 +146,16 @@ export default function EditDevice({
   );
 
   const hasWebViewHost = useMemo(() => isNativeHostAvailable(), []);
+
+  const availableFolderNames = useMemo(
+    () =>
+      dedupeFolderNames([
+        ...folderNames,
+        ...files.map((file) => file.folderName),
+        datasheetFile?.folderName,
+      ]),
+    [datasheetFile?.folderName, files, folderNames],
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -129,14 +181,23 @@ export default function EditDevice({
         fileName: String(f?.fileName ?? f?.FileName ?? ""),
         filePath: (f?.filePath ?? f?.FilePath ?? null) as any,
         fileType: (f?.fileType ?? f?.FileType ?? null) as any,
-        folderName: (f?.folderName ?? f?.FolderName ?? null) as any,
+        folderName: normalizeFolderName(
+          (f?.folderName ?? f?.FolderName ?? null) as any,
+        ),
         accessToken: null,
         preview: null,
       }))
       .filter((f) => Boolean(f.fileName));
 
     setFiles(normalizedFiles);
+    setFolderNames(
+      dedupeFolderNames([
+        ...(Array.isArray(d.folderNames) ? d.folderNames : []),
+        ...normalizedFiles.map((file) => file.folderName),
+      ]),
+    );
     setDatasheetFile(null);
+    setNewFolderName("");
 
     const normalizedLinks = (d.externalLinks ?? [])
       .map((l: any) => ({
@@ -149,6 +210,68 @@ export default function EditDevice({
   }, [isOpen, device]);
 
   useEffect(() => {
+    const input = folderUploadRef.current;
+    if (!input) return;
+
+    input.setAttribute("webkitdirectory", "");
+    input.setAttribute("directory", "");
+  }, []);
+
+  const appendFiles = (incomingFiles: FileWithPreview[]) => {
+    if (incomingFiles.length === 0) return;
+
+    setFiles((prev) => [...prev, ...incomingFiles]);
+    setFolderNames((prev) =>
+      dedupeFolderNames([
+        ...prev,
+        ...incomingFiles.map((file) => file.folderName),
+      ]),
+    );
+  };
+
+  const createFileWithPreview = (
+    file: File,
+    folderName: string | null = null,
+  ): Promise<FileWithPreview> =>
+    new Promise((resolve) => {
+      const normalizedFolderName = normalizeFolderName(folderName);
+      if (isImageFile(file.type, file.name)) {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          resolve({
+            fileName: file.name,
+            filePath: null,
+            fileType: file.type || null,
+            folderName: normalizedFolderName,
+            accessToken: null,
+            preview: (event.target?.result as string) ?? null,
+          });
+        };
+        reader.onerror = () => {
+          resolve({
+            fileName: file.name,
+            filePath: null,
+            fileType: file.type || null,
+            folderName: normalizedFolderName,
+            accessToken: null,
+            preview: null,
+          });
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+
+      resolve({
+        fileName: file.name,
+        filePath: null,
+        fileType: file.type || null,
+        folderName: normalizedFolderName,
+        accessToken: null,
+        preview: null,
+      });
+    });
+
+  useEffect(() => {
     const handler = (payload: any) => {
       if (!Array.isArray(payload)) return;
 
@@ -157,13 +280,15 @@ export default function EditDevice({
           fileName: String(p?.fileName ?? ""),
           filePath: p?.filePath ?? null,
           fileType: p?.fileType ?? null,
-          folderName: p?.folderName ?? p?.FolderName ?? null,
+          folderName: normalizeFolderName(
+            p?.folderName ?? p?.FolderName ?? null,
+          ),
           accessToken: p?.accessToken ?? null,
           preview: null,
         }))
         .filter((p) => Boolean(p.fileName));
 
-      setFiles((prev) => [...prev, ...normalized]);
+      appendFiles(normalized);
 
       normalized.forEach((file) => {
         if (file.filePath) {
@@ -231,42 +356,25 @@ export default function EditDevice({
   const removeTag = (tag: string) =>
     setFormData((p) => ({ ...p, tags: p.tags.filter((t) => t !== tag) }));
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files) return;
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextFiles = Array.from(e.target.files ?? []);
+    if (nextFiles.length === 0) return;
 
-    Array.from(e.target.files).forEach((file) => {
-      if (isImageFile(file.type, file.name)) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const preview = event.target?.result as string;
-          setFiles((prev) => [
-            ...prev,
-            {
-              fileName: file.name,
-              filePath: null,
-              fileType: file.type || null,
-              folderName: null,
-              accessToken: null,
-              preview: preview,
-            },
-          ]);
-        };
-        reader.readAsDataURL(file);
-      } else {
-        setFiles((prev) => [
-          ...prev,
-          {
-            fileName: file.name,
-            filePath: null,
-            fileType: file.type || null,
-            folderName: null,
-            accessToken: null,
-            preview: null,
-          },
-        ]);
-      }
-    });
+    appendFiles(await Promise.all(nextFiles.map((file) => createFileWithPreview(file))));
+    e.target.value = "";
+  };
 
+  const handleFolderImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextFiles = Array.from(e.target.files ?? []) as BrowserFileWithPath[];
+    if (nextFiles.length === 0) return;
+
+    const importedFiles = await Promise.all(
+      nextFiles.map((file) =>
+        createFileWithPreview(file, getRelativeFolderPath(file.webkitRelativePath)),
+      ),
+    );
+
+    appendFiles(importedFiles);
     e.target.value = "";
   };
 
@@ -274,8 +382,35 @@ export default function EditDevice({
     setFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const updateFileFolder = (index: number, folderName: string | null) => {
+    const normalizedFolderName = normalizeFolderName(folderName);
+    setFiles((prev) =>
+      prev.map((file, fileIndex) =>
+        fileIndex === index ? { ...file, folderName: normalizedFolderName } : file,
+      ),
+    );
+
+    if (normalizedFolderName) {
+      setFolderNames((prev) => dedupeFolderNames([...prev, normalizedFolderName]));
+    }
+  };
+
+  const addFolder = () => {
+    const normalized = normalizeFolderName(newFolderName);
+    if (!normalized) return;
+
+    setFolderNames((prev) => dedupeFolderNames([...prev, normalized]));
+    setNewFolderName("");
+  };
+
   const requestHostFilePick = () => {
     void sendBridgeCommand("pick_device_files", {
+      deviceName: formData.name || null,
+    });
+  };
+
+  const requestHostFolderPick = () => {
+    void sendBridgeCommand("pick_device_folder", {
       deviceName: formData.name || null,
     });
   };
@@ -334,12 +469,17 @@ export default function EditDevice({
     const allFiles = datasheetFile
       ? [...files, { ...datasheetFile, isDatasheet: true }]
       : files;
+    const nextFolderNames = dedupeFolderNames([
+      ...folderNames,
+      ...allFiles.map((file) => file.folderName),
+    ]);
 
     const payload = {
       Id: d.id,
       ...formData,
       tags: withIconTag(formData.tags, iconKey),
       files: allFiles.map(({ preview, ...file }) => file),
+      folderNames: nextFolderNames,
       externalLinks: links.map((l) => ({
         title: l.label || "Link",
         url: l.url,
@@ -371,6 +511,7 @@ export default function EditDevice({
       id: d.id,
       tags: withIconTag(formData.tags, iconKey),
       files: allFiles.map(({ preview, ...file }) => file),
+      folderNames: nextFolderNames,
       externalLinks: links.map((l) => ({
         title: l.label || "Link",
         url: l.url,
@@ -677,6 +818,41 @@ export default function EditDevice({
             )}
 
             <div className="space-y-2">
+              <label>Folders</label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  className={inputBase}
+                  placeholder="Create a folder name"
+                />
+                <button
+                  type="button"
+                  onClick={addFolder}
+                  className="px-4 py-2 bg-neutral-200 dark:bg-neutral-800 rounded-xl"
+                >
+                  Add folder
+                </button>
+              </div>
+              {availableFolderNames.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {availableFolderNames.map((folder) => (
+                    <span
+                      key={folder}
+                      className="px-3 py-1 text-sm rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200"
+                    >
+                      {folder}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-neutral-500 text-sm">
+                  No folders created yet. Files will stay Unassigned until you choose one.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
               {files.length === 0 && (
                 <p className="text-neutral-500 text-sm">No files added.</p>
               )}
@@ -684,20 +860,38 @@ export default function EditDevice({
               {files.map((file, index) => (
                 <div
                   key={index}
-                  className="flex justify-between items-center px-3 py-2 bg-neutral-100 dark:bg-neutral-800 rounded-xl"
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-3 py-3 bg-neutral-100 dark:bg-neutral-800 rounded-xl"
                 >
-                  <span className="text-sm truncate max-w-[80%]">
-                    {file.fileName}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium truncate">{file.fileName}</p>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      Folder: {normalizeFolderName(file.folderName) ?? "Unassigned"}
+                    </p>
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => removeFile(index)}
-                    className="text-red-500 hover:text-red-600 transition"
-                    aria-label={`Remove ${file.fileName}`}
-                  >
-                    <Trash size={16} />
-                  </button>
+                  <div className="flex items-center gap-2 sm:w-auto">
+                    <select
+                      value={normalizeFolderName(file.folderName) ?? ""}
+                      onChange={(e) => updateFileFolder(index, e.target.value || null)}
+                      className="min-w-[170px] px-3 py-2 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-sm"
+                    >
+                      <option value="">Unassigned</option>
+                      {availableFolderNames.map((folder) => (
+                        <option key={folder} value={folder}>
+                          {folder}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => removeFile(index)}
+                      className="text-red-500 hover:text-red-600 transition"
+                      aria-label={`Remove ${file.fileName}`}
+                    >
+                      <Trash size={16} />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -710,23 +904,46 @@ export default function EditDevice({
                 onChange={handleFileChange}
                 className="hidden"
               />
+              <input
+                ref={folderUploadRef}
+                type="file"
+                multiple
+                onChange={handleFolderImport}
+                className="hidden"
+              />
 
-              {hasWebViewHost ? (
+              <div className="flex flex-wrap gap-2">
+                {hasWebViewHost ? (
+                  <button
+                    type="button"
+                    onClick={requestHostFilePick}
+                    className="inline-flex items-center px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-lg cursor-pointer hover:bg-blue-700 transition"
+                  >
+                    Add files
+                  </button>
+                ) : (
+                  <label
+                    htmlFor="file-upload"
+                    className="inline-flex items-center px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-lg cursor-pointer hover:bg-blue-700 transition"
+                  >
+                    Add files
+                  </label>
+                )}
+
                 <button
                   type="button"
-                  onClick={requestHostFilePick}
-                  className="inline-flex items-center px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-lg cursor-pointer hover:bg-blue-700 transition"
+                  onClick={() => {
+                    if (hasWebViewHost) {
+                      requestHostFolderPick();
+                      return;
+                    }
+                    folderUploadRef.current?.click();
+                  }}
+                  className="inline-flex items-center px-4 py-2 text-sm font-medium bg-neutral-200 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-lg hover:bg-neutral-300 dark:hover:bg-neutral-700 transition"
                 >
-                  Add files
+                  Add folder
                 </button>
-              ) : (
-                <label
-                  htmlFor="file-upload"
-                  className="inline-flex items-center px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-lg cursor-pointer hover:bg-blue-700 transition"
-                >
-                  Add files
-                </label>
-              )}
+              </div>
             </div>
           </section>
 

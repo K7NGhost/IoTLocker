@@ -1149,15 +1149,23 @@ async function importData(payload: AnyRecord) {
     : [];
 
   const db = await getDb();
+  const importedDeviceIds = new Set<string>();
   await db.execute("BEGIN");
   let began = true;
   try {
     await clearDatabase(db);
+    const pendingRelationships: Array<{
+      id: string;
+      parentDeviceId: string;
+      relatedDeviceId: string;
+      relationship: string;
+    }> = [];
 
     for (const device of devices) {
       const id = asString(device?.id) || createId("d");
       const createdAt = asString(device?.createdAt) || nowIso();
       const updatedAt = asString(device?.updatedAt) || createdAt;
+      importedDeviceIds.add(id);
 
       await db.execute(
         `INSERT INTO devices
@@ -1234,18 +1242,39 @@ async function importData(payload: AnyRecord) {
           ? device.relatedDevices
           : [];
         for (const rel of rels) {
-          await db.execute(
-            `INSERT INTO related_devices
-              (id, parent_device_id, related_device_id, relationship)
-             VALUES (?, ?, ?, ?)`,
-            [
-              asString(rel?.id) || createId("r"),
-              id,
-              asString(rel?.relatedDeviceId ?? rel?.related_device_id),
-              asString(rel?.relationship) || "Related Device",
-            ],
+          const relatedDeviceId = asString(
+            rel?.relatedDeviceId ?? rel?.related_device_id,
           );
+          if (!relatedDeviceId) continue;
+          pendingRelationships.push({
+            id: asString(rel?.id) || createId("r"),
+            parentDeviceId: id,
+            relatedDeviceId,
+            relationship: asString(rel?.relationship) || "Related Device",
+          });
         }
+      }
+    }
+
+    if (includeRelationships) {
+      for (const rel of pendingRelationships) {
+        if (
+          !importedDeviceIds.has(rel.parentDeviceId) ||
+          !importedDeviceIds.has(rel.relatedDeviceId)
+        ) {
+          continue;
+        }
+        await db.execute(
+          `INSERT INTO related_devices
+            (id, parent_device_id, related_device_id, relationship)
+           VALUES (?, ?, ?, ?)`,
+          [
+            rel.id,
+            rel.parentDeviceId,
+            rel.relatedDeviceId,
+            rel.relationship,
+          ],
+        );
       }
     }
 
@@ -1269,6 +1298,7 @@ async function importData(payload: AnyRecord) {
           collection?.deviceIds ?? collection?.device_ids,
         );
         for (const deviceId of deviceIds) {
+          if (!importedDeviceIds.has(deviceId)) continue;
           await db.execute(
             "INSERT OR IGNORE INTO collection_devices (collection_id, device_id) VALUES (?, ?)",
             [id, deviceId],
@@ -1289,11 +1319,21 @@ async function importData(payload: AnyRecord) {
     throw error;
   }
 
-  const relationshipCount = devices.reduce(
-    (sum, d) =>
-      sum + (Array.isArray(d?.relatedDevices) ? d.relatedDevices.length : 0),
-    0,
-  );
+  const relationshipCount = includeRelationships
+    ? devices.reduce((sum, d) => {
+        const parentId = asString(d?.id);
+        if (!parentId || !importedDeviceIds.has(parentId)) return sum;
+        const rels = Array.isArray(d?.relatedDevices) ? d.relatedDevices : [];
+        return (
+          sum +
+          rels.filter((rel: any) =>
+            importedDeviceIds.has(
+              asString(rel?.relatedDeviceId ?? rel?.related_device_id),
+            ),
+          ).length
+        );
+      }, 0)
+    : 0;
   const collectionCount = includeCollections ? collections.length : 0;
 
   await emitDevicesUpdate();

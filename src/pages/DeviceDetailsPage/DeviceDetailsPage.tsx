@@ -180,12 +180,26 @@ const DeviceDetailsPage = () => {
     return Array.from(new Set(cleaned)).sort((a, b) => a.localeCompare(b));
   }, []);
 
+  const deriveCanonicalFolderNames = useCallback(
+    (filesInput: unknown, folderNamesInput: unknown): string[] => {
+      const fileFolderNames = Array.isArray(filesInput)
+        ? filesInput.map((file: any) => file?.folderName ?? file?.FolderName ?? "")
+        : [];
+      const explicitFolderNames = Array.isArray(folderNamesInput)
+        ? folderNamesInput
+        : [];
+      return sanitizeFolderList([...explicitFolderNames, ...fileFolderNames]);
+    },
+    [sanitizeFolderList],
+  );
+
   const deviceFolderNames = useMemo(
     () =>
-      sanitizeFolderList(
+      deriveCanonicalFolderNames(
+        (device as any)?.files ?? (device as any)?.Files ?? [],
         (device as any)?.folderNames ?? (device as any)?.FolderNames ?? [],
       ),
-    [device, sanitizeFolderList],
+    [deriveCanonicalFolderNames, device],
   );
 
   const devicesReal = useAppSelector((state: RootState) => state.devices.real);
@@ -228,32 +242,41 @@ const DeviceDetailsPage = () => {
 
       recordLastViewed(payloadId);
 
-      setDevice((prev: any) => ({
-        ...prev,
-        ...payload,
-        tags: payload?.tags ?? payload?.Tags ?? prev.tags,
-        files: payload?.files ?? payload?.Files ?? prev.files,
-        externalLinks:
-          payload?.externalLinks ??
-          payload?.ExternalLinks ??
-          prev.externalLinks,
-        relatedDevices:
-          payload?.relatedDevices ??
-          payload?.RelatedDevices ??
-          prev.relatedDevices,
-        markdownNotes:
-          payload?.markdownNotes ??
-          payload?.MarkdownNotes ??
-          prev.markdownNotes,
-        extractionMethod:
-          payload?.extractionMethod ??
-          payload?.ExtractionMethod ??
-          prev.extractionMethod,
-        modelNumber:
-          payload?.modelNumber ?? payload?.ModelNumber ?? prev.modelNumber,
-      }));
+      setDevice((prev: any) => {
+        const nextFiles = payload?.files ?? payload?.Files ?? prev.files;
+        const nextFolderNames = deriveCanonicalFolderNames(
+          nextFiles,
+          payload?.folderNames ?? payload?.FolderNames ?? prev.folderNames,
+        );
+
+        return {
+          ...prev,
+          ...payload,
+          tags: payload?.tags ?? payload?.Tags ?? prev.tags,
+          files: nextFiles,
+          folderNames: nextFolderNames,
+          externalLinks:
+            payload?.externalLinks ??
+            payload?.ExternalLinks ??
+            prev.externalLinks,
+          relatedDevices:
+            payload?.relatedDevices ??
+            payload?.RelatedDevices ??
+            prev.relatedDevices,
+          markdownNotes:
+            payload?.markdownNotes ??
+            payload?.MarkdownNotes ??
+            prev.markdownNotes,
+          extractionMethod:
+            payload?.extractionMethod ??
+            payload?.ExtractionMethod ??
+            prev.extractionMethod,
+          modelNumber:
+            payload?.modelNumber ?? payload?.ModelNumber ?? prev.modelNumber,
+        };
+      });
     },
-    [effectiveDeviceId],
+    [deriveCanonicalFolderNames, effectiveDeviceId],
   );
 
   useEffect(() => {
@@ -439,13 +462,6 @@ const DeviceDetailsPage = () => {
       folderListLoadedRef.current = true;
     }
   }, [folderStorageKeys]);
-
-  useEffect(() => {
-    if (!folderListLoadedRef.current) return;
-    if (fileFolders.length > 0) return;
-    if (deviceFolderNames.length === 0) return;
-    setFileFolders(deviceFolderNames);
-  }, [deviceFolderNames, fileFolders.length]);
 
   useEffect(() => {
     if (openFolderStorageKeys.length === 0) return;
@@ -672,6 +688,30 @@ const DeviceDetailsPage = () => {
       .filter((file) => Boolean(file.fileName));
   }, [device]);
 
+  const fileDerivedFolderNames = useMemo(
+    () =>
+      sanitizeFolderList(normalizedFiles.map((file) => file.folderName ?? "")),
+    [normalizedFiles, sanitizeFolderList],
+  );
+
+  const effectiveFolderNames = useMemo(
+    () =>
+      sanitizeFolderList([...deviceFolderNames, ...fileDerivedFolderNames]),
+    [deviceFolderNames, fileDerivedFolderNames, sanitizeFolderList],
+  );
+
+  useEffect(() => {
+    if (!folderListLoadedRef.current) return;
+    if (effectiveFolderNames.length === 0) return;
+    if (
+      effectiveFolderNames.length === fileFolders.length &&
+      effectiveFolderNames.every((folder, index) => folder === fileFolders[index])
+    ) {
+      return;
+    }
+    setFileFolders(effectiveFolderNames);
+  }, [effectiveFolderNames, fileFolders]);
+
   const fileTypeOptions = useMemo(
     () => [
       { key: "all", label: "All files", extensions: ["*"] },
@@ -741,7 +781,7 @@ const DeviceDetailsPage = () => {
     const allowed = new Set(fileFolders.map((f) => f.trim()).filter(Boolean));
     fileEntries.forEach((entry) => {
       const raw = String(entry.folderName ?? "").trim();
-      const key = allowed.has(raw) ? raw : "";
+      const key = raw.length === 0 ? "" : allowed.has(raw) ? raw : raw;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key)!.push(entry);
     });
@@ -848,7 +888,8 @@ const DeviceDetailsPage = () => {
       (device as any)?.ExternalLinks ??
       []) as any[];
     const files = (nextDevice?.files ?? nextDevice?.Files ?? []) as any[];
-    const folderNames = sanitizeFolderList(
+    const folderNames = deriveCanonicalFolderNames(
+      files,
       (nextDevice?.folderNames ??
         nextDevice?.FolderNames ??
         fileFolders) as any,

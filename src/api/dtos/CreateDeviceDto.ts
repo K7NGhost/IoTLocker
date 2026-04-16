@@ -28,6 +28,7 @@ export interface CreateDeviceDto {
   description?: string | null;
 
   files: CreateDeviceFileDto[];
+  folderNames?: string[];
   externalLinks: CreateExternalLinkDto[];
 
   markdownNotes?: string | null;

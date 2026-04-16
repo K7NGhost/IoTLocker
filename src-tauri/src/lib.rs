@@ -253,6 +253,7 @@ async fn handle_bridge_command_impl(
         "set_favorite" => handle_set_favorite(&app, &state, payload),
         "add_relationship" => handle_add_relationship(&app, &state, payload),
         "pick_device_files" => handle_pick_device_files(&app, &state),
+        "pick_device_folder" => handle_pick_device_folder(&app, &state),
         "request_file_preview" => handle_request_file_preview(&app, payload),
         "open_file" => handle_open_file(&app, payload),
         "open_url" => handle_open_url(&app, payload),
@@ -710,12 +711,111 @@ fn handle_pick_device_files(app: &AppHandle, state: &AppState) -> Result<(), Str
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
+fn collect_files_in_dir(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|err| err.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files_in_dir(&path, files)?;
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn handle_pick_device_folder(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let Some(folder_path) = FileDialog::new()
+        .set_title("Select device folder")
+        .pick_folder()
+    else {
+        return Ok(());
+    };
+
+    #[derive(Serialize, Clone)]
+    #[serde(rename_all = "camelCase")]
+    struct PickedFilePayload {
+        file_name: String,
+        file_path: String,
+        file_type: Option<String>,
+        folder_name: Option<String>,
+    }
+
+    let top_level_folder = folder_path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string());
+
+    let mut discovered_files = Vec::new();
+    collect_files_in_dir(&folder_path, &mut discovered_files)?;
+    discovered_files.sort();
+
+    let mut payloads = Vec::new();
+    for path in discovered_files {
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".into());
+        let staged_path = state.stage_attachment(&path)?;
+        let file_type = MimeGuess::from_path(&path)
+            .first_raw()
+            .map(|mime| mime.to_string());
+        let folder_name = path
+            .strip_prefix(&folder_path)
+            .ok()
+            .and_then(|relative| relative.parent())
+            .map(|parent| {
+                parent
+                    .iter()
+                    .map(|segment| segment.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .and_then(|relative| {
+                let trimmed = relative.trim().trim_matches('/').to_string();
+                if trimmed.is_empty() {
+                    top_level_folder.clone()
+                } else if let Some(root) = &top_level_folder {
+                    Some(format!("{root}/{trimmed}"))
+                } else {
+                    Some(trimmed)
+                }
+            });
+
+        payloads.push(PickedFilePayload {
+            file_name,
+            file_path: staged_path,
+            file_type,
+            folder_name,
+        });
+    }
+
+    if !payloads.is_empty() {
+        app.emit("picked_device_files", payloads)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 fn handle_pick_device_files(app: &AppHandle, _state: &AppState) -> Result<(), String> {
     let _ = app.emit(
         "transfer_info",
         json!({
             "message": "Device file picking is not available on Android builds yet."
+        }),
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn handle_pick_device_folder(app: &AppHandle, _state: &AppState) -> Result<(), String> {
+    let _ = app.emit(
+        "transfer_info",
+        json!({
+            "message": "Device folder picking is not available on Android builds yet."
         }),
     );
     Ok(())
